@@ -6315,7 +6315,7 @@ body.splash-locked {height:100dvh;max-height:100dvh;}
         <div class="admin-section-header" onclick="ui.toggleAdminSection(this)"><span class="admin-section-icon">📁</span><span class="admin-section-title">Zarządzaj Archiwum</span><span class="admin-section-arrow">▼</span></div>
         <div class="admin-section-body">
             <div id="adm-archive-manager"></div>
-<button class="btn-action btn-danger" onclick="dbCore.deleteNode((adminSplit===1?'split1':'split2')+'/lastRace')">🗑 WYCZYŚĆ OSTATNI WYŚCIG</button>
+<button class="btn-action btn-danger" onclick="dbCore.clearLastRace()">🗑 WYCZYŚĆ OSTATNI WYŚCIG</button>
         </div>
     </div>
     <div class="admin-section" id="sec-championship">
@@ -6674,7 +6674,7 @@ const db = getDatabase(app);
   function readImage(post) {
     if (!post || !post.hasImage) return Promise.resolve(null);
     if (state.images.has(post.id)) return state.images.get(post.id);
-    const request = get(ref(db,'paddockRumorsImages/'+post.id)).then(s => {
+    const request = get(ref(db,'Paddock/opublikowane/zdjecia/'+post.id)).then(s => {
       const data=s.val();
       if (typeof data==='string' && /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(data)) return data;
       // Historyczne embedy mogą odwoływać się do istniejącego obrazu HTTPS.
@@ -6945,7 +6945,7 @@ const db = getDatabase(app);
     el('pd-confirm').hidden=true;
     const button=el('pd-delete');button.disabled=true;
     const status=el('pd-delete-status');status.textContent='Wysyłanie żądania do bota…';
-    const requestRef=ref(db,'paddockRumorsDeleteRequests/'+post.id);
+    const requestRef=ref(db,'Paddock/moderacja/prosbyOUsuniecie/'+post.id);
     void set(requestRef,{status:'pending',requestedBy:state.uid,requestedAt:Date.now(),title:post.title}).then(()=>{
       status.textContent='Zlecono usunięcie. Oczekiwanie na Discorda…';
       if(state.requestOff)state.requestOff();
@@ -7009,11 +7009,11 @@ const db = getDatabase(app);
     if(state.adminOff){state.adminOff();state.adminOff=null;}
     el('pd-delete').hidden=true;
     if(!user)return;
-    state.adminOff=onValue(ref(db,'paddockRumorsAdmins/'+user.uid),snap=>{
+    state.adminOff=onValue(ref(db,'Paddock/moderacja/administratorzy/'+user.uid),snap=>{
       state.admin=snap.val()===true;el('pd-delete').hidden=!state.admin;
     },()=>{state.admin=false;el('pd-delete').hidden=true;});
   });
-  onValue(ref(db,'paddockRumorsPublished'),snapshot=>{
+  onValue(ref(db,'Paddock/opublikowane/plotki'),snapshot=>{
     state.lastError=null;
     const oldCarouselId=state.visible[state.position]?.id;
     const oldCurrent=state.currentId;
@@ -7064,13 +7064,12 @@ let archiveDataCache = {};
 let lastRaceDataCache = null;
 let calendarData = {};
 let calendarSubscribed = false;
-let splitSubscribed = {
-    1: { standings: false, lastRace: false, archive: false, teamsInfo: false },
-    2: { standings: false, lastRace: false, archive: false, teamsInfo: false }
-};
+
 // Każdy split/typ danych ma maksymalnie jedną aktywną subskrypcję dla bieżącej ścieżki.
 const _standingsListeners = {};
 const _archiveListeners = {};
+const _lastRaceListeners = {};
+const _teamsListeners = {};
 let _galleryUnsubscribe = null;
 
 const TEAM_DEFS = [
@@ -7639,12 +7638,11 @@ window.wlfChamp = (() => {
     status('Pobieram klasyfikację i archiwum z Firebase…');
     try{
       const splitName=split===1?'split1':'split2';
-      const prefix=currentSeason===2?'season2/':'';
-      const configPath=`config/championshipOptions/season${currentSeason}/${splitName}`;
+      const configPath=`Website/ustawienia/championshipOptions/season${currentSeason}/${splitName}`;
       const [standingsSnap,archiveSnap,calendarSnap,configSnap]=await Promise.all([
-        get(ref(db,`${prefix}${splitName}/standings`)),
-        get(ref(db,`${prefix}${splitName}/archive`)),
-        get(ref(db,'calendar')),
+        get(ref(db,seasonStandingsPath(split))),
+        get(ref(db,seasonArchivePath(split))),
+        get(ref(db,'Seasons/wspolne/kalendarz')),
         get(ref(db,configPath)).catch(()=>({val:()=>null}))
       ]);
       if(request!==state.request)return;
@@ -7664,7 +7662,7 @@ window.wlfChamp = (() => {
       status('Wpisz prawidłowe wartości: rundy 0–100, punkty 0–100.');return;
     }
     try{
-      await set(ref(db,`config/championshipOptions/season${state.season}/${state.split===1?'split1':'split2'}`),{totalRounds,maxPointsPerRace,updatedAt:Date.now()});
+      await set(ref(db,`Website/ustawienia/championshipOptions/season${state.season}/${state.split===1?'split1':'split2'}`),{totalRounds,maxPointsPerRace,updatedAt:Date.now()});
       render();status('Zapisano ustawienia kalkulacji w Firebase.');
     }catch(error){render();status('Wyniki przeliczone lokalnie, ale zapis w Firebase odrzucony: '+error.message);}
   }
@@ -7949,9 +7947,11 @@ toggleAuth(show) {
         document.getElementById('arc-tab-quali').style.cssText = isRaces ? inactiveStyle : activeStyle;
     },
     switchSeason(n, context) {
-        currentSeason = n;
+        if (currentSeason !== n) {
+            currentSeason = n;
+            refreshSeasonSubscriptions();
+        }
         if (context === 'archive') {
-            splitSubscribed[currentSplit].archive = false;
             subscribeArchive(currentSplit);
         } else if (context === 'gallery') {
             gallerySubscribed = false;
@@ -7959,27 +7959,29 @@ toggleAuth(show) {
             this.closeAlbum();
             subscribeGallery();
         } else if (context === 'standings') {
-            splitSubscribed[currentSplit].standings = false;
             subscribeStandings(currentSplit);
         }
     },
     switchSeasonSplit(value, context) {
         const [s, sp] = value.split('-').map(Number);
+        const seasonChanged = currentSeason !== s;
         currentSeason = s;
         if (currentSplit !== sp) {
             currentSplit = sp;
             adminSplit = sp;
-            subscribeStandings(sp);
-            subscribeLastRace(sp);
-            subscribeTeamsInfo(sp);
+            if (!seasonChanged) {
+                subscribeStandings(sp);
+                subscribeLastRace(sp);
+                subscribeTeamsInfo(sp);
+            }
             document.getElementById('nav-split1-btn')?.classList.toggle('active', sp === 1);
             document.getElementById('nav-split2-btn')?.classList.toggle('active', sp === 2);
             document.querySelector('.split-toggle-wrap')?.classList.toggle('split-2-active', sp === 2);
             applyHeroConfig(sp);
-            this._applySplitView();
         }
+        if (seasonChanged) refreshSeasonSubscriptions();
+        this._applySplitView();
         if (context === 'archive') {
-            splitSubscribed[currentSplit].archive = false;
             subscribeArchive(currentSplit);
         } else if (context === 'gallery') {
             gallerySubscribed = false;
@@ -7987,10 +7989,9 @@ toggleAuth(show) {
             this.closeAlbum();
             subscribeGallery();
         } else if (context === 'standings') {
-            splitSubscribed[currentSplit].standings = false;
             subscribeStandings(currentSplit);
         }
-                document.querySelectorAll('.season-split-select').forEach(sel => { sel.value = value; });
+        document.querySelectorAll('.season-split-select').forEach(sel => { sel.value = value; });
     },
 
      
@@ -8079,7 +8080,6 @@ toggleAuth(show) {
         if (split2SoonToc) split2SoonToc.style.display = n === 2 ? '' : 'none';
         const split2sec = document.getElementById('sec-split2soon');
         if (split2sec) split2sec.style.display = n === 2 ? '' : 'none';
-        const splitPath = n === 1 ? 'split1' : 'split2';
         const sd = splitDataCache[n].standings;
         if (sd) {
             const driversRaw = document.getElementById('adm-drivers-raw');
@@ -8138,26 +8138,16 @@ toggleAuth(show) {
         document.getElementById('dp-races-content').innerHTML = `<div style="text-align:center;padding:60px;font-family:var(--font-display);font-size:26px;color:var(--f1-red);letter-spacing:4px;text-transform:uppercase;animation:splashPulse 1.5s ease infinite;">Ładowanie...</div>`;
 
          
-        if (!splitSubscribed[currentSplit].archive) {
-            await new Promise(resolve => {
-                const sp = currentSplit === 1 ? 'split1' : 'split2';
-                splitSubscribed[currentSplit].archive = true;
-                let resolved = false;
-                onValue(ref(db, sp + '/archive'), snap => {
-                    const d = snap.val();
-                    splitDataCache[currentSplit].archive = d || {};
-                    archiveDataCache = splitDataCache[currentSplit].archive;
-                    rerenderArchive();
-                    buildAdmArchiveManager();
-                    if (!resolved) { resolved = true; resolve(); }
-                });
-            });
+        const requestedPath = seasonArchivePath(currentSplit);
+        if (_archiveListeners[currentSplit]?.path !== requestedPath || !_archiveListeners[currentSplit]?.loaded) {
+            const snap = await get(ref(db, requestedPath));
+            if (requestedPath !== seasonArchivePath(currentSplit)) return;
+            archiveDataCache = snap.val() || {};
+            subscribeArchive(currentSplit);
         } else {
-             
             archiveDataCache = splitDataCache[currentSplit].archive;
         }
 
-         
         const arcEntries = Object.values(archiveDataCache)
             .filter(race => !race.isQualifying)
             .sort((a, b) => {
@@ -8306,7 +8296,7 @@ return `<tr${r._excludeFromCalc ? ' style="opacity:0.55;"' : ''}>
             const update_obj = {}; update_obj[fieldKey] = newVal;
             if (!teamsInfoData[teamKey]) teamsInfoData[teamKey] = {};
             teamsInfoData[teamKey][fieldKey] = newVal;
-            await update(ref(db, getSplitPathView() + '/teamsInfo/' + teamKey), update_obj);
+            await update(ref(db, teamRosterPath(currentSplit) + '/' + teamKey), update_obj);
         };
         input.addEventListener('blur', save);
         input.addEventListener('keydown', e => { if (!isDesc && e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = current; input.blur(); } });
@@ -8343,7 +8333,6 @@ return `<tr${r._excludeFromCalc ? ' style="opacity:0.55;"' : ''}>
 
     editLastRaceCell(el, rowIdx, field) {
         if (!isLoggedIn) return;
-        const splitPath = getSplitPathView();
         const current = el.textContent.trim();
         const input = document.createElement('input');
         input.type = 'text'; input.value = current;
@@ -8483,7 +8472,6 @@ await update(ref(db, `${seasonGalleryPath()}/${albumId}/entries/${entryId}`), { 
     },
     async editLastRaceName() {
         if (!isLoggedIn) return;
-        const splitPath = getSplitPathView();
         const titleEl = document.getElementById('display-last-race-name');
         const data = visibleLatestRace(currentSplit); if (!data) return;
         const current = data.name || '';
@@ -8531,7 +8519,7 @@ await update(ref(db, `${seasonGalleryPath()}/${albumId}/entries/${entryId}`), { 
     async clearCalendarSlot(round) {
         if (!isLoggedIn) return;
         if (!confirm(`Usunąć tor z Rundy ${round}?`)) return;
-        await remove(ref(db, 'calendar/' + round));
+        await remove(ref(db, 'Seasons/wspolne/kalendarz/' + round));
     },
     toggleMobileNav() {
         const nav = document.getElementById('f1-main-nav');
@@ -8539,8 +8527,7 @@ await update(ref(db, `${seasonGalleryPath()}/${albumId}/entries/${entryId}`), { 
     },
     async toggleReserveResult(raceId, rowIdx, isLastRace) {
         if (!isLoggedIn) return;
-        const splitPath = getSplitPathView();
-        const path = raceId ? (seasonArchivePath(currentSplit) + '/' + raceId) : (splitPath + '/lastRace');
+        const path = raceId ? (seasonArchivePath(currentSplit) + '/' + raceId) : (getSplitPathView() + '/ostatniWyscig');
         await editLinkedRace(currentSplit, raceId || null, data => {
             if (Array.isArray(data.results) && data.results[rowIdx]) {
                 data.results[rowIdx].isReserve = !data.results[rowIdx].isReserve;
@@ -9153,12 +9140,12 @@ ui.saveQuickCountdownDate = async function() {
     if (!input || !input.value) return;
     const dateStr = input.value.replace('T', ' ');
     const n = currentSplit;
-    const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+    const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
     const current = snap.val() || {};
     const updates = n === 1
         ? { heroDateS1: dateStr, heroModeS1: 'countdown' }
         : { heroDateS2: dateStr, heroModeS2: 'countdown' };
-    await set(ref(db, 'config'), { ...current, ...updates });
+    await set(ref(db, 'Website/ustawienia'), { ...current, ...updates });
     const dateInputAdm = document.getElementById('adm-hero-date-s' + n);
     if (dateInputAdm) dateInputAdm.value = dateStr;
     const modeRadio = document.querySelector(`input[name="hero-mode-s${n}"][value="countdown"]`);
@@ -9193,8 +9180,11 @@ onAuthStateChanged(auth, user => {
 });
 
 window.dbCore = {
+    clearLastRace() {
+        return this.deleteNode(getSplitPath() + '/ostatniWyscig');
+    },
     async saveSplashContent() {
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
         const entries = document.querySelectorAll('.splash-img-entry');
         const images = [];
@@ -9218,13 +9208,13 @@ window.dbCore = {
             if (url) images.push({ url, align, width, scale });
         });
         if (invalidSplashLink) { ui.showToast('Wklej link do pojedynczego zdjęcia z Dysku, nie do folderu.', 'warn'); return; }
-await set(ref(db, 'config'), { ...current, splashContent: document.getElementById('adm-splash-content').value, splashImages: images, splashImage: images.length === 1 ? images[0].url : (current.splashImage || '') });
+await set(ref(db, 'Website/ustawienia'), { ...current, splashContent: document.getElementById('adm-splash-content').value, splashImages: images, splashImage: images.length === 1 ? images[0].url : (current.splashImage || '') });
         ui.showToast('Strona startowa zapisana!', 'success');
         document.getElementById('splash-custom-content').innerHTML = document.getElementById('adm-splash-content').value;
         renderSplashImages(images);
     },
     async saveSocialConfig() {
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
         const platforms = ['discord', 'youtube', 'tiktok'];
         const social = {};
@@ -9235,22 +9225,22 @@ await set(ref(db, 'config'), { ...current, splashContent: document.getElementByI
             else { const iconInput = document.getElementById('social-icon-' + p); if (iconInput && iconInput.value.trim() && !iconInput.value.includes('[')) { icon = iconInput.value.trim(); } }
             if (url) social[p] = { url, icon };
         });
-        await set(ref(db, 'config'), { ...current, socialIcons: social });
+        await set(ref(db, 'Website/ustawienia'), { ...current, socialIcons: social });
         socialConfig = social; renderSocialIcons();
         ui.showToast('Ikonki social zapisane!', 'success');
     },
     async saveNewsConfig() {
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
-        await set(ref(db, 'config'), { ...current, showNews: document.getElementById('adm-show-news').checked, newsContent: document.getElementById('adm-news-content').value });
+        await set(ref(db, 'Website/ustawienia'), { ...current, showNews: document.getElementById('adm-show-news').checked, newsContent: document.getElementById('adm-news-content').value });
         ui.showToast('News zapisany!', 'success');
     },
   async saveCountdownConfig(splitNum) {
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
         if (splitNum === 1) {
             const mode = document.querySelector('input[name="hero-mode-s1"]:checked').value;
-            await set(ref(db, 'config'), { ...current,
+            await set(ref(db, 'Website/ustawienia'), { ...current,
                 heroTitleS1: document.getElementById('adm-hero-title-s1').value,
                 heroDateS1:  document.getElementById('adm-hero-date-s1').value,
                 heroModeS1:  mode,
@@ -9259,7 +9249,7 @@ await set(ref(db, 'config'), { ...current, splashContent: document.getElementByI
             ui.showToast('Odliczanie Split 1 zapisane!', 'success');
         } else {
             const mode = document.querySelector('input[name="hero-mode-s2"]:checked').value;
-            await set(ref(db, 'config'), { ...current,
+            await set(ref(db, 'Website/ustawienia'), { ...current,
                 heroTitleS2: document.getElementById('adm-hero-title-s2').value,
                 heroDateS2:  document.getElementById('adm-hero-date-s2').value,
                 heroModeS2:  mode,
@@ -9374,7 +9364,7 @@ const raceObj = { name: title, results: resultsWithBonus, timestamp: Date.now(),
         if (document.getElementById('pub-last').checked || document.getElementById('pub-archive').checked) {
             const archiveRoot = seasonArchivePath(activeAdminSplit);
             const newId = push(ref(db, archiveRoot)).key;
-            const lastRoot = getSplitPath(activeAdminSplit) + '/lastRace';
+            const lastRoot = getSplitPath(activeAdminSplit) + '/ostatniWyscig';
             await update(ref(db), {
                 [archiveRoot + '/' + newId]: raceObj,
                 [lastRoot]: { ...raceObj, archiveId: newId }
@@ -9426,9 +9416,9 @@ document.getElementById('pub-no-history').checked = false;
     },
     async saveRegulamin() {
         const content = document.getElementById('regulamin-textarea').value;
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
-        await set(ref(db, 'config'), { ...current, regulaminContent: content });
+        await set(ref(db, 'Website/ustawienia'), { ...current, regulaminContent: content });
         document.getElementById('regulamin-content-display').innerHTML = content || '<div class="regulamin-empty"><span>📋</span>Regulamin zostanie dodany wkrótce.</div>';
         ui.closeRegulaminEditor();
         ui.showToast('Regulamin zapisany!', 'success');
@@ -9455,21 +9445,20 @@ async saveStandings() {
             if (teamLogos[t.key] && (teamLogos[t.key].startsWith('data:') || teamLogos[t.key].startsWith('http'))) { logos[t.key] = teamLogos[t.key]; }
             else { const input = document.getElementById('logo-url-' + t.key); if (input && input.value.trim() && !input.value.includes('[')) { logos[t.key] = input.value.trim(); } }
         });
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
-        await set(ref(db, 'config'), { ...current, teamLogos: logos });
+        await set(ref(db, 'Website/ustawienia'), { ...current, teamLogos: logos });
         teamLogos = logos;
         if (document.getElementById('view-teams').classList.contains('active')) renderTeamsPage();
         ui.showToast('Loga zapisane!', 'success');
     },
     async saveTeamsInfo() {
-        const splitPath = getSplitPath(adminSplit);
-        const updates = {};
+                const updates = {};
         TEAM_DEFS.forEach(t => {
             const get = (field) => document.getElementById(`ti-${t.key}-${field}`)?.value?.trim() || '';
             updates[t.key] = { driver1: get('driver1'), driver2: get('driver2'), desc: get('desc'), custom1: get('custom1'), custom2: get('custom2') };
         });
-        await set(ref(db, splitPath + '/teamsInfo'), updates);
+        await set(ref(db, teamRosterPath(adminSplit)), updates);
         splitDataCache[adminSplit].teamsInfo = updates;
         if (currentSplit === adminSplit) { teamsInfoData = updates; if (document.getElementById('view-teams').classList.contains('active')) renderTeamsPage(); }
         ui.showToast(`Dane zespołów zapisane! (Split ${adminSplit})`, 'success');
@@ -9523,9 +9512,9 @@ status.textContent = "✓ Wpis dodany!";
     async saveSplit2SoonMode() {
         const tog = document.getElementById('adm-split2-soon-toggle');
         const val = tog ? tog.checked : true;
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
-        await set(ref(db, 'config'), { ...current, split2SoonMode: val });
+        await set(ref(db, 'Website/ustawienia'), { ...current, split2SoonMode: val });
         split2SoonMode = val;
         if (currentSplit === 2) ui._applySplitView();
         ui.showToast(val ? 'Split 2: tryb SOON włączony.' : 'Split 2: dane widoczne dla wszystkich.', 'success');
@@ -9616,9 +9605,9 @@ ui.showToast(`Klasyfikacja przeliczona z archiwum (Split ${targetSplit})!\nPrzea
     async saveSplitSwitcherVisibility() {
         const tog = document.getElementById('adm-hide-split-switcher');
         const val = tog ? tog.checked : false;
-        const snap = await new Promise(res => onValue(ref(db, 'config'), res, { onlyOnce: true }));
+        const snap = await new Promise(res => onValue(ref(db, 'Website/ustawienia'), res, { onlyOnce: true }));
         const current = snap.val() || {};
-        await set(ref(db, 'config'), { ...current, hideSplitSwitcher: val });
+        await set(ref(db, 'Website/ustawienia'), { ...current, hideSplitSwitcher: val });
         applySplitSwitcherVisibility(val);
         ui.showToast(val ? 'Przełącznik splitów ukryty.' : 'Przełącznik splitów widoczny.', 'success');
     }
@@ -10044,13 +10033,13 @@ function renderStandings() {
             const nickHtml = `<span class="driver-name-clickable${isBot ? ' bot-driver-name' : ''}" onclick="ui.openDriverProfile('${safeNick}')" title="${isBot ? 'Profil bota AI' : 'Profil kierowcy'}">${d.nick}${isBot ? ' <span class="bot-badge">BOT</span>' : ''}${d.isReserve ? ' <span class="reserve-badge">REZERWA</span>' : ''}</span>`;
             const origIdx = sd.drivers.indexOf(d);
             const posHtml = isLoggedIn
-                ? `<span class="arc-cell-editable ${posC}" onclick="ui.editCell(this,'${getSplitPath()}/standings','drivers',${origIdx},'pos')">${d.pos||i+1}</span>`
+                ? `<span class="arc-cell-editable ${posC}" onclick="ui.editCell(this,'${seasonStandingsPath(currentSplit)}','drivers',${origIdx},'pos')">${d.pos||i+1}</span>`
                 : `<span class="${posC}">${d.pos||i+1}</span>`;
             const ptsHtml = isLoggedIn
-                ? `<span class="editable-cell" data-countup="${d.pts||0}" onclick="ui.editCell(this,'${getSplitPath()}/standings','drivers',${origIdx},'pts')">0</span>`
+                ? `<span class="editable-cell" data-countup="${d.pts||0}" onclick="ui.editCell(this,'${seasonStandingsPath(currentSplit)}','drivers',${origIdx},'pts')">0</span>`
                 : `<span data-countup="${d.pts||0}">0</span>`;
             const winsHtml = isLoggedIn
-                ? `<span class="editable-cell" data-countup="${d.wins||0}" onclick="ui.editCell(this,'${getSplitPath()}/standings','drivers',${origIdx},'wins')">0</span>`
+                ? `<span class="editable-cell" data-countup="${d.wins||0}" onclick="ui.editCell(this,'${seasonStandingsPath(currentSplit)}','drivers',${origIdx},'wins')">0</span>`
                 : `<span data-countup="${d.wins||0}">0</span>`;
 const deleteBtn = isLoggedIn
     ? `<span style="cursor:pointer;color:#c00;font-weight:900;margin-left:10px;font-size:0.6em;" onclick="event.stopPropagation();ui.deleteDriverFromStandings(${origIdx})" title="Usuń kierowcę">🗑</span>`
@@ -10097,7 +10086,7 @@ function visibleLatestRace(splitNum) {
 
 async function editLinkedRace(splitNum, raceId, change) {
     const archiveRoot = seasonArchivePath(splitNum);
-    const lastRoot = (splitNum === 1 ? 'split1' : 'split2') + '/lastRace';
+    const lastRoot = getSplitPath(splitNum) + '/ostatniWyscig';
     const snapshot = await new Promise(resolve => onValue(ref(db, archiveRoot), resolve, { onlyOnce:true }));
     const archive = snapshot.val() || {};
     const latest = latestArchivedRace(archive);
@@ -10124,22 +10113,24 @@ async function editLinkedRace(splitNum, raceId, change) {
 }
 
 function seasonArchivePath(splitNum) {
-    const sp = splitNum === 1 ? 'split1' : 'split2';
-    return currentSeason === 1 ? sp + '/archive' : 'season2/' + sp + '/archive';
+    return getSplitPath(splitNum) + '/archiwumWyscigow';
 }
+window.seasonArchivePath = seasonArchivePath;
 function seasonStandingsPath(splitNum) {
-    const sp = splitNum === 1 ? 'split1' : 'split2';
-    return currentSeason === 1 ? sp + '/standings' : 'season2/' + sp + '/standings';
+    return getSplitPath(splitNum) + '/klasyfikacje';
 }
 function seasonGalleryPath() {
-    return currentSeason === 1 ? 'gallery' : 'season2/gallery';
+    return `Seasons/${currentSeason}/galeria`;
 }
-function getSplitPath(split) {
-    const s = split !== undefined ? split : (document.getElementById('adm-split1-btn')?.classList.contains('active') ? 1 : 2);
-    return s === 1 ? 'split1' : 'split2';
+function getSplitPath(split = adminSplit) {
+    return `Seasons/${currentSeason}/${split}`;
+}
+function teamRosterPath(split) {
+    // The league uses the same rosters across both seasons.
+    return `Seasons/1/${split}/skladyZespolow`;
 }
 function getSplitPathView() {
-    return currentSplit === 1 ? 'split1' : 'split2';
+    return getSplitPath(currentSplit);
 }
 
 function refreshGpNamesDatalist() {
@@ -10189,10 +10180,9 @@ function buildAdmArchiveManager() {
 
  
 function subscribeStandings(splitNum) {
-    if (splitSubscribed[splitNum].standings) return;
-    splitSubscribed[splitNum].standings = true;
     const sp = seasonStandingsPath(splitNum);
-    if (_standingsListeners[splitNum]) _standingsListeners[splitNum]();
+    if (_standingsListeners[splitNum]?.path === sp) return;
+    _standingsListeners[splitNum]?.unsubscribe();
     const cacheKey = 'f1_standings_' + sp.replace(/\//g, '_');
 
      
@@ -10209,7 +10199,8 @@ function subscribeStandings(splitNum) {
     } catch (e) {}
 
      
-    _standingsListeners[splitNum] = onValue(ref(db, sp), snap => {
+    const unsubscribe = onValue(ref(db, sp), snap => {
+        if (seasonStandingsPath(splitNum) !== sp) return;
         const d = snap.val() || { drivers: [], teams: [] };
         splitDataCache[splitNum].standings = d;
         try { localStorage.setItem(cacheKey, JSON.stringify(d)); } catch (e) {}
@@ -10222,37 +10213,58 @@ function subscribeStandings(splitNum) {
         }
         if (currentSplit === splitNum) renderStandings();
     });
+    _standingsListeners[splitNum] = { path: sp, unsubscribe };
+}
+
+function refreshSeasonSubscriptions() {
+    for (const split of [1, 2]) {
+        splitDataCache[split] = { standings: null, lastRace: null, archive: {}, teamsInfo: splitDataCache[split].teamsInfo };
+    }
+    archiveDataCache = {};
+    lastRaceDataCache = null;
+    teamsInfoData = splitDataCache[currentSplit].teamsInfo;
+    for (const split of [1, 2]) {
+        subscribeStandings(split);
+        subscribeLastRace(split);
+        subscribeArchive(split);
+        subscribeTeamsInfo(split);
+    }
+    rerenderArchive();
+    rerenderLastRace();
+    buildAdmArchiveManager();
+    buildTeamsAdminList();
+    if (document.getElementById('view-teams').classList.contains('active')) renderTeamsPage();
 }
 
 function subscribeLastRace(splitNum) {
-    if (splitSubscribed[splitNum].lastRace) return;
-    splitSubscribed[splitNum].lastRace = true;
-    const sp = splitNum === 1 ? 'split1' : 'split2';
-    onValue(ref(db, sp + '/lastRace'), snap => {
-        const d = snap.val();
-        splitDataCache[splitNum].lastRace = d || null;
+    const path = getSplitPath(splitNum) + '/ostatniWyscig';
+    if (_lastRaceListeners[splitNum]?.path === path) return;
+    _lastRaceListeners[splitNum]?.unsubscribe();
+    const unsubscribe = onValue(ref(db, path), snap => {
+        if (getSplitPath(splitNum) + '/ostatniWyscig' !== path) return;
+        const data = snap.val() || null;
+        splitDataCache[splitNum].lastRace = data;
         if (currentSplit === splitNum) {
-            lastRaceDataCache = d || null;
+            lastRaceDataCache = data;
             rerenderLastRace();
         }
     });
+    _lastRaceListeners[splitNum] = { path, unsubscribe };
 }
 
-function subscribeArchive(splitNum, season) {
-    const s = season || currentSeason;
-    const archivePath = seasonArchivePath(splitNum);
-    // Ponowne wejście do tej samej zakładki nie tworzy kolejnego, równoległego nasłuchu.
-    if (_archiveListeners[splitNum]?.path === archivePath) {
-        splitSubscribed[splitNum].archive = true;
-        return;
-    }
-    if (_archiveListeners[splitNum]) _archiveListeners[splitNum].unsubscribe();
-    splitSubscribed[splitNum].archive = true;
-    const unsubscribe = onValue(ref(db, archivePath), snap => {
-        const d = snap.val();
-        splitDataCache[splitNum].archive = d || {};
+function subscribeArchive(splitNum) {
+    const path = seasonArchivePath(splitNum);
+    if (_archiveListeners[splitNum]?.path === path) return;
+    _archiveListeners[splitNum]?.unsubscribe();
+    const listener = { path, loaded: false };
+    _archiveListeners[splitNum] = listener;
+    listener.unsubscribe = onValue(ref(db, path), snap => {
+        if (seasonArchivePath(splitNum) !== path) return;
+        listener.loaded = true;
+        const data = snap.val() || {};
+        splitDataCache[splitNum].archive = data;
         if (currentSplit === splitNum) {
-            archiveDataCache = d || {};
+            archiveDataCache = data;
             rerenderArchive();
             rerenderLastRace();
         }
@@ -10260,30 +10272,28 @@ function subscribeArchive(splitNum, season) {
         if (window.ui) ui.refreshGpNameSuggestion(splitNum);
         renderCalendar();
     });
-    _archiveListeners[splitNum] = { path: archivePath, unsubscribe };
 }
 
 function subscribeTeamsInfo(splitNum) {
-    if (splitSubscribed[splitNum].teamsInfo) return;
-    splitSubscribed[splitNum].teamsInfo = true;
-    const sp = splitNum === 1 ? 'split1' : 'split2';
-    onValue(ref(db, sp + '/teamsInfo'), snap => {
-        const d = snap.val();
-        if (d) {
-            splitDataCache[splitNum].teamsInfo = d;
-            if (currentSplit === splitNum) {
-                teamsInfoData = d;
-                if (document.getElementById('view-teams').classList.contains('active')) renderTeamsPage();
-            }
-            if (adminSplit === splitNum) { buildTeamsAdminList(); buildRaceNickChips(); }
+    const path = teamRosterPath(splitNum);
+    if (_teamsListeners[splitNum]?.path === path) return;
+    _teamsListeners[splitNum]?.unsubscribe();
+    const unsubscribe = onValue(ref(db, path), snap => {
+        const data = snap.val() || {};
+        splitDataCache[splitNum].teamsInfo = data;
+        if (currentSplit === splitNum) {
+            teamsInfoData = data;
+            if (document.getElementById('view-teams').classList.contains('active')) renderTeamsPage();
         }
+        if (adminSplit === splitNum) { buildTeamsAdminList(); buildRaceNickChips(); }
     });
+    _teamsListeners[splitNum] = { path, unsubscribe };
 }
 
 function subscribeCalendar() {
     if (calendarSubscribed) return;
     calendarSubscribed = true;
-    onValue(ref(db, 'calendar'), snap => {
+    onValue(ref(db, 'Seasons/wspolne/kalendarz'), snap => {
         calendarData = snap.val() || {};
         window.calendarData = calendarData;
         renderCalendar();
@@ -10342,7 +10352,7 @@ let _lastSplashImagesKey = null;
 let _lastNewsRenderKey = null;
 let _lastSplashContentKey = null;
 let _lastHeroConfigKey = null;
-onValue(ref(db, 'config'), snap => {
+onValue(ref(db, 'Website/ustawienia'), snap => {
     const c = snap.val(); if (!c) return;
 
     const soonVal = c.split2SoonMode;
@@ -10461,10 +10471,12 @@ if (c.heroModeS2) { const r = document.querySelector(`input[name="hero-mode-s2"]
  
 let gallerySubscribed = false;
 function subscribeGallery() {
-    if (gallerySubscribed) return;
-    gallerySubscribed = true;
+    const path = seasonGalleryPath();
+    if (gallerySubscribed === path) return;
+    gallerySubscribed = path;
     if (_galleryUnsubscribe) _galleryUnsubscribe();
-_galleryUnsubscribe = onValue(ref(db, seasonGalleryPath()), snap => {
+_galleryUnsubscribe = onValue(ref(db, path), snap => {
+        if (seasonGalleryPath() !== path) return;
         const data = snap.val();
         const albumsGrid = document.getElementById('gallery-albums');
         const manager = document.getElementById('adm-gallery-manager');
@@ -10572,7 +10584,6 @@ function initRaceRowDragDrop(tableId, raceId, isLastRace) {
             row.classList.remove('race-row-dragging');
             tbody.querySelectorAll('tr').forEach(r => r.classList.remove('race-row-dragover'));
             const rows = [...tbody.querySelectorAll('tr[data-row-idx]')];
-            const splitPath = getSplitPathView();
             try {
 if (raceId) {
     const cached = (splitDataCache[currentSplit].archive || {})[raceId];
@@ -11309,7 +11320,7 @@ _getUsedCircuits() {
     };
 
     if (this._mode === 'calendar') {
-        fbOnValue(fbRef(db, 'calendar'), snap => {
+        fbOnValue(fbRef(db, 'Seasons/wspolne/kalendarz'), snap => {
             window.calendarData = snap.val() || {};
             calendarData = window.calendarData;
             finishLoading();
@@ -11317,18 +11328,20 @@ _getUsedCircuits() {
         return;
     }
 
+    const split1Archive = window.seasonArchivePath(1);
+    const split2Archive = window.seasonArchivePath(2);
     let s1Ready = false, s2Ready = false;
     const maybeFinish = () => { if (s1Ready && s2Ready) finishLoading(); };
 
-    fbOnValue(fbRef(db, 'split1/archive'), snap => {
-        if (window.splitDataCache) window.splitDataCache[1].archive = snap.val() || {};
+    fbOnValue(fbRef(db, split1Archive), snap => {
+        if (window.splitDataCache && window.seasonArchivePath(1) === split1Archive) window.splitDataCache[1].archive = snap.val() || {};
         s1Ready = true; maybeFinish();
-    }, (err) => { console.error('Błąd split1/archive:', err); s1Ready = true; maybeFinish(); }, { onlyOnce: true });
+    }, (err) => { console.error('Błąd archiwum splitu 1:', err); s1Ready = true; maybeFinish(); }, { onlyOnce: true });
 
-    fbOnValue(fbRef(db, 'split2/archive'), snap => {
-        if (window.splitDataCache) window.splitDataCache[2].archive = snap.val() || {};
+    fbOnValue(fbRef(db, split2Archive), snap => {
+        if (window.splitDataCache && window.seasonArchivePath(2) === split2Archive) window.splitDataCache[2].archive = snap.val() || {};
         s2Ready = true; maybeFinish();
-    }, (err) => { console.error('Błąd split2/archive:', err); s2Ready = true; maybeFinish(); }, { onlyOnce: true });
+    }, (err) => { console.error('Błąd archiwum splitu 2:', err); s2Ready = true; maybeFinish(); }, { onlyOnce: true });
 
      
     setTimeout(() => { if (!(s1Ready && s2Ready)) { s1Ready = true; s2Ready = true; finishLoading(); } }, 6000);
@@ -11526,7 +11539,7 @@ const mainDecayMs = Math.round(4200 + Math.random() * 1600);
             try {
                 const { ref: fbRef, onValue: fbOnValue, set: fbSet } = window._fbFirebase;
                 const db = window._fbDb;
-                const snap = await new Promise(res => fbOnValue(fbRef(db, 'calendar'), res, { onlyOnce: true }));
+                const snap = await new Promise(res => fbOnValue(fbRef(db, 'Seasons/wspolne/kalendarz'), res, { onlyOnce: true }));
                 const cal = snap.val() || {};
                 let nextRound = null;
                 for (let r = 1; r <= 12; r++) { if (!cal[r]) { nextRound = r; break; } }
@@ -11535,7 +11548,7 @@ const mainDecayMs = Math.round(4200 + Math.random() * 1600);
                     this.close();
                     return;
                 }
-                await fbSet(fbRef(db, 'calendar/' + nextRound), {
+                await fbSet(fbRef(db, 'Seasons/wspolne/kalendarz/' + nextRound), {
                     name: c.name, short: c.short, country: c.country,
                     flagCode: c.flagCode, img: c.img,
                 });
@@ -11571,10 +11584,10 @@ const mainDecayMs = Math.round(4200 + Math.random() * 1600);
             if (!window._fbDb) { ui.showToast('Błąd: brak połączenia z Firebase.', 'error'); return; }
             const { ref: fbRef, onValue: fbOnValue, set: fbSet } = window._fbFirebase;
             const db = window._fbDb;
-            const snap = await new Promise(res => fbOnValue(fbRef(db, 'config'), res, { onlyOnce: true }));
+            const snap = await new Promise(res => fbOnValue(fbRef(db, 'Website/ustawienia'), res, { onlyOnce: true }));
             const cfg = snap.val() || {};
             const title = ` ${c.name.toUpperCase()}`;
-            await fbSet(fbRef(db, 'config'), {
+            await fbSet(fbRef(db, 'Website/ustawienia'), {
                 ...cfg,
                 heroTitleS1: title,
                 heroModeS1: 'soon',
