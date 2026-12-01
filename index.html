@@ -5559,7 +5559,7 @@ body.splash-locked {height:100dvh;max-height:100dvh;}
         <script>document.currentScript.previousElementSibling.src = document.querySelector('link[rel="icon"]').href;</script>
     </div>
     <div style="font-family:'Saira Condensed',sans-serif;font-size:52px;font-weight:900;color:#fff;text-transform:uppercase;letter-spacing:3px;text-align:center;line-height:0.95;">Weekendowa<br>Liga F1</div>
-    <div style="font-family:'Barlow Condensed',sans-serif;font-size:14px;color:rgba(255,255,255,0.3);letter-spacing:8px;text-transform:uppercase;">Sezon 2</div>
+    <div style="font-family:'Barlow Condensed',sans-serif;font-size:14px;color:rgba(255,255,255,0.3);letter-spacing:8px;text-transform:uppercase;"><span data-active-season>Sezon 2</span></div>
     <div style="display:flex;gap:8px;margin-top:8px;">
         <div class="pl-dot" style="width:8px;height:8px;border-radius:50%;background:#e10600;animation:plPulse 1.2s 0s ease infinite;"></div>
         <div class="pl-dot" style="width:8px;height:8px;border-radius:50%;background:#e10600;animation:plPulse 1.2s 0.2s ease infinite;"></div>
@@ -5800,7 +5800,7 @@ body.splash-locked {height:100dvh;max-height:100dvh;}
                 </div>
                 <div class="splash-brand-heading">
                     <div class="splash-title">WEEKENDOWA<br>LIGA F1</div>
-                    <div class="splash-subtitle">SEZON <strong>2</strong></div>
+                    <div class="splash-subtitle">SEZON <strong data-active-season-number>2</strong></div>
                 </div>
             </div>
             <div class="splash-race-area">
@@ -6353,7 +6353,7 @@ body.splash-locked {height:100dvh;max-height:100dvh;}
             <div class="btn-row">
                 <button class="btn-action" onclick="dbCore.saveStandings()">💾 ZAPISZ KLASYFIKACJE</button>
                 <button class="btn-action" style="background:#1a5c1a;border-color:#2d8a2d;" onclick="if(confirm('Przelicz punkty wszystkich kierowców i konstruktorów na podstawie danych z archiwum? Nadpisze obecne punkty i wygrane.')) dbCore.recalcStandingsFromArchive()" title="Przelicza PKT i wygrane na podstawie archiwum wyścigów">🔄 PRZELICZ Z ARCHIWUM</button>
-                <button class="btn-action btn-danger" onclick="if(confirm('🆕 NOWY SEZON: to wyzeruje PKT i WYGRANE wszystkim kierowcom i zespołom w tym splicie (lista nicków/zespołów zostaje). Kontynuować?')) dbCore.startNewSeason()">🆕 NOWY SEZON — WYZERUJ PUNKTY</button>
+                <button id="adm-new-season" class="btn-action btn-danger" onclick="dbCore.startNewSeason()">🆕 NOWY SEZON</button>
             </div>
             <p style="color:#666;font-size:11px;margin-top:6px;line-height:1.5;">💡 „Przelicz z archiwum" — sumuje PKT ze wszystkich wyścigów (bez oznaczonych "Bez PKT"/kwalifikacji) i nadpisuje klasyfikację. Boty AI nie są wliczane do konstruktorów.</p>
         </div>
@@ -6638,7 +6638,7 @@ setTimeout(function() {
 
 <script type="module">import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
-import { getDatabase, ref, set, push, onValue, remove, update, get } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+import { getDatabase, ref, set, push, onValue, remove, update, get, runTransaction } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
 
 try {
 
@@ -7043,7 +7043,9 @@ window._fbFirebase = { ref, onValue, set, update, push, remove };
 let isLoggedIn = false;
 let currentSplit = 1;
 let adminSplit = 1;
-let currentSeason = 2;  
+let currentSeason = 2;
+let activeSeason = 2;
+let seasonNumbers = [1, 2];  
 let split2SoonMode = true;
 let splitDataCache = {
     1: { standings: null, lastRace: null, archive: {}, teamsInfo: {} },
@@ -7678,7 +7680,8 @@ window.ui = {
         navEl.classList.add('active');
         document.getElementById('f1-main-nav')?.classList.remove('mobile-open');
         if (['standings','archive','gallery'].includes(pageId)) {
-            this.switchSeasonSplit('2-1', pageId);
+            const split = currentSeason === 3 && pageId !== 'gallery' ? 1 : currentSplit;
+            this.switchSeasonSplit(`${currentSeason}-${split}`, pageId);
         }
         if (pageId === 'gallery') { this.closeAlbum(); subscribeGallery(); }
         if (pageId === 'archive') subscribeArchive(currentSplit);
@@ -7691,7 +7694,7 @@ window.ui = {
     toggleAdmin(show) {
         document.getElementById('admin-sidebar').classList.toggle('open', show);
         document.getElementById('admin-overlay').classList.toggle('open', show);
-        if (show) { buildLogosGrid(); buildTeamsAdminList(); buildRaceNickChips(); this.refreshGpNameSuggestion(1); this.refreshGpNameSuggestion(2); }
+        if (show) { this.switchSeasonSplit(activeSeason + "-" + currentSplit, 'standings'); buildLogosGrid(); buildTeamsAdminList(); buildRaceNickChips(); this.refreshGpNameSuggestion(1); this.refreshGpNameSuggestion(2); }
     },
 toggleAuth(show) { 
     const modal = document.getElementById('auth-modal');
@@ -7954,7 +7957,6 @@ toggleAuth(show) {
         if (context === 'archive') {
             subscribeArchive(currentSplit);
         } else if (context === 'gallery') {
-            gallerySubscribed = false;
             window._currentAlbumId = null;
             this.closeAlbum();
             subscribeGallery();
@@ -7979,12 +7981,17 @@ toggleAuth(show) {
             document.querySelector('.split-toggle-wrap')?.classList.toggle('split-2-active', sp === 2);
             applyHeroConfig(sp);
         }
-        if (seasonChanged) refreshSeasonSubscriptions();
+        if (seasonChanged) {
+            refreshSeasonSubscriptions();
+            window._currentAlbumId = null;
+            window.galleryData = {};
+            this.closeAlbum();
+            if (gallerySubscribed) subscribeGallery();
+        }
         this._applySplitView();
         if (context === 'archive') {
             subscribeArchive(currentSplit);
         } else if (context === 'gallery') {
-            gallerySubscribed = false;
             window._currentAlbumId = null;
             this.closeAlbum();
             subscribeGallery();
@@ -9592,15 +9599,49 @@ items.forEach((item, i) => { updates[seasonGalleryPath() + '/' + item.dataset.id
         await set(ref(db, seasonStandingsPath(targetSplit)), { drivers, teams });
 ui.showToast(`Klasyfikacja przeliczona z archiwum (Split ${targetSplit})!\nPrzeanalizowanych wyścigów: ${racesProcessed}\nKierowców: ${drivers.length}, Konstruktorów: ${teams.length}`, 'success');
     },
-        async startNewSeason() {
-        if (!isLoggedIn) return;
-        const sp = seasonStandingsPath(adminSplit);
-        const snap = await new Promise(res => onValue(ref(db, sp), res, { onlyOnce: true }));
-        const current = snap.val() || { drivers: [], teams: [] };
-        const drivers = (current.drivers || []).map(d => ({ ...d, pts: 0, wins: 0 }));
-        const teams = (current.teams || []).map(t => ({ ...t, pts: 0 }));
-                await set(ref(db, sp), { drivers, teams });
-               ui.showToast(`Zerowanie wykonane dla Split ${adminSplit}, Sezon ${currentSeason}!`, 'success');
+    async startNewSeason() {
+        const button = document.getElementById('adm-new-season');
+        if (!isLoggedIn || button.disabled) return;
+        const expectedSeason = activeSeason;
+        const nextSeason = expectedSeason + 1;
+        if (!confirm(`Utworzyć sezon ${nextSeason}? Wyniki sezonu ${expectedSeason} zostaną w historii, a oba splity zaczną od zera.`)) return;
+        button.disabled = true;
+        try {
+            const seasons = await get(ref(db, 'Seasons'));
+            if (getSeasonNumbers(seasons).at(-1) !== expectedSeason) {
+                applySeasonDirectory(seasons);
+                ui.showToast('Lista sezonów się zmieniła. Sprawdź aktualny sezon i spróbuj ponownie.', 'error');
+                return;
+            }
+
+            const next = { createdAt: Date.now() };
+            for (const split of [1, 2]) {
+                const standings = seasons.child(`${expectedSeason}/${split}/klasyfikacje`).val() || {};
+                next[split] = {
+                    klasyfikacje: {
+                        drivers: Object.values(standings.drivers || {}).filter(Boolean).map(driver => ({ ...driver, pts: 0, wins: 0 })),
+                        teams: Object.values(standings.teams || {}).filter(Boolean).map(team => ({ ...team, pts: 0 }))
+                    }
+                };
+            }
+
+            const result = await runTransaction(ref(db, `Seasons/${nextSeason}`),
+                existing => existing === null ? next : undefined, { applyLocally: false });
+            if (!result.committed) {
+                applySeasonDirectory(await get(ref(db, 'Seasons')));
+                ui.showToast(`Sezon ${nextSeason} już istnieje.`, 'error');
+                return;
+            }
+
+            setSeasonDirectory([...getSeasonNumbers(seasons), nextSeason]);
+            ui.switchSeasonSplit(`${nextSeason}-1`, 'standings');
+            ui.adminSwitchSplit(1);
+            ui.showToast(`Utworzono sezon ${nextSeason}.`, 'success');
+        } catch (error) {
+            ui.showToast('Nie udało się utworzyć sezonu. ' + error.message, 'error');
+        } finally {
+            button.disabled = false;
+        }
     },
     async saveSplitSwitcherVisibility() {
         const tog = document.getElementById('adm-hide-split-switcher');
@@ -10344,6 +10385,49 @@ subscribeLastRace(1);
 subscribeTeamsInfo(1);
 subscribeArchive(1);
 subscribeCalendar();
+
+function getSeasonNumbers(snapshot) {
+    const numbers = new Set([1, 2]);
+    snapshot.forEach(child => {
+        if (/^[1-9]\d*$/.test(child.key) && Number.isSafeInteger(Number(child.key))) {
+            numbers.add(Number(child.key));
+        }
+    });
+    return [...numbers].sort((a, b) => a - b);
+}
+
+function setSeasonDirectory(numbers) {
+    seasonNumbers = numbers;
+    activeSeason = numbers.at(-1);
+    document.querySelectorAll('[data-active-season]').forEach(label => {
+        label.textContent = `Sezon ${activeSeason}`;
+    });
+    document.querySelectorAll('[data-active-season-number]').forEach(label => {
+        label.textContent = activeSeason;
+    });
+    document.querySelectorAll('.season-split-select').forEach(select => {
+        select.replaceChildren();
+        for (const season of seasonNumbers) {
+            const onlySplitOne = season === 2 || (season === 3 && select.id !== 'gallery-season-select');
+            for (const split of (onlySplitOne ? [1] : [1, 2])) {
+                select.add(new Option(`Sezon ${season} - Split ${split}`, `${season}-${split}`));
+            }
+        }
+        select.value = `${currentSeason}-${currentSplit}`;
+    });
+}
+
+function applySeasonDirectory(snapshot) {
+    const wasViewingActive = currentSeason === activeSeason;
+    setSeasonDirectory(getSeasonNumbers(snapshot));
+    if (wasViewingActive && currentSeason !== activeSeason) {
+        ui.switchSeasonSplit(`${activeSeason}-${currentSplit}`, 'standings');
+    }
+}
+
+get(ref(db, 'Seasons')).then(applySeasonDirectory).catch(error => {
+    console.warn('Nie udało się pobrać listy sezonów.', error);
+});
 
 
  
