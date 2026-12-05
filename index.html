@@ -6027,7 +6027,7 @@ body.splash-locked {height:100dvh;max-height:100dvh;}
     <div id="view-calendar" class="page-view">
         <div class="f1-card">
             <div style="display:flex;align-items:center;flex-wrap:wrap;gap:0;">
-                <div class="f1-card-title" style="flex:1;margin-bottom:0;">KALENDARZ SEZONU — 12 RUND</div>
+                <div id="calendar-title" class="f1-card-title" style="flex:1;margin-bottom:0;">KALENDARZ SEZONU — 12 RUND</div>
 <button class="add-results-btn" id="calendar-draw-btn" onclick="circuitDraw.open('calendar')" style="margin:12px 20px 12px 0;">
                     <span class="add-results-btn-icon">🎰</span>
                     LOSUJ DO KALENDARZA
@@ -7575,6 +7575,7 @@ window.wlfChamp = (() => {
   const array = value => Array.isArray(value) ? value.filter(Boolean) : Object.values(value || {}).filter(Boolean);
   const validRace = r => r && !r.isQualifying && !r.isNoStats && array(r.results).length > 0;
   const countCompleted = archive => array(archive).filter(validRace).length;
+  const seasonRoundLimit = () => plannedSeasonRounds(state.season, state.split);
   const inferredTotal = () => Math.max(countCompleted(state.archive),...Object.keys(state.calendar || {}).filter(k=>/^\d+$/.test(k)).map(Number), 0);
   function status(text){if(el('champ-status'))el('champ-status').textContent=text;}
   function summaryValue(title,value){
@@ -7591,7 +7592,7 @@ window.wlfChamp = (() => {
     if(!drivers.length){status('Brak kierowców w klasyfikacji tego splitu.');return;}
     drivers.sort((a,b)=>b.pts-a.pts || a.nick.localeCompare(b.nick,'pl'));
     const completed=countCompleted(state.archive);
-    const maxRounds=Math.max(0,Math.floor(toNum(el('champ-rounds')?.value)));
+    const maxRounds=seasonRoundLimit()??Math.max(0,Math.floor(toNum(el('champ-rounds')?.value)));
     const pointsPerRace=Math.max(0,Math.floor(toNum(el('champ-points')?.value)));
     const remaining=Math.max(0,maxRounds-completed);
     const leader=drivers[0].pts;
@@ -7650,7 +7651,9 @@ window.wlfChamp = (() => {
       if(request!==state.request)return;
       state.standings=standingsSnap.val()||{};state.archive=archiveSnap.val()||{};state.calendar=calendarSnap.val()||{};
       const cfg=configSnap.val()||{};
-      el('champ-rounds').value=cfg.totalRounds??inferredTotal();
+      const roundLimit=seasonRoundLimit();
+      el('champ-rounds').readOnly=roundLimit!==null;
+      el('champ-rounds').value=roundLimit??cfg.totalRounds??inferredTotal();
       el('champ-points').value=cfg.maxPointsPerRace??26;
       state.ready=true;render();
     }catch(error){if(request===state.request)status('Błąd pobierania z Firebase: '+error.message);}
@@ -7658,7 +7661,7 @@ window.wlfChamp = (() => {
   async function save(){
     if(!isLoggedIn){status('Zaloguj się jako administrator.');return;}
     if(!state.ready){status('Najpierw wczytaj dane.');return;}
-    const totalRounds=Math.floor(Number(el('champ-rounds')?.value));
+    const totalRounds=seasonRoundLimit()??Math.floor(Number(el('champ-rounds')?.value));
     const maxPointsPerRace=Math.floor(Number(el('champ-points')?.value));
     if(!Number.isInteger(totalRounds)||totalRounds<0||totalRounds>100||!Number.isInteger(maxPointsPerRace)||maxPointsPerRace<0||maxPointsPerRace>100){
       status('Wpisz prawidłowe wartości: rundy 0–100, punkty 0–100.');return;
@@ -7685,7 +7688,7 @@ window.ui = {
         }
         if (pageId === 'gallery') { this.closeAlbum(); subscribeGallery(); }
         if (pageId === 'archive') subscribeArchive(currentSplit);
-        if (pageId === 'calendar') subscribeCalendar();
+        if (pageId === 'calendar') { subscribeCalendar(); renderCalendar(); }
         if (pageId === 'teams') renderTeamsPage();
         if (pageId === 'standings') runCountUps(document.getElementById('view-standings'));
         updateRegulaminButtons();
@@ -8106,6 +8109,7 @@ toggleAuth(show) {
         }
     },
     _applySplitView() {
+        renderCalendar();
         const n = currentSplit;
         const isSoon = n === 2 && split2SoonMode && !isLoggedIn;
         const overlay = document.getElementById('split2-soon-overlay');
@@ -9706,6 +9710,14 @@ const getNextRoundNumber = (splitNum) => {
 };
 
  
+function plannedSeasonRounds(season, split) {
+    return season === 3 && split === 1 ? 14 : null;
+}
+
+function calendarRoundLimit(split = currentSplit) {
+    return plannedSeasonRounds(currentSeason, split) ?? 12;
+}
+
 function getNextCalendarEntry(splitNum) {
     const cal = window.calendarData || {};
     const arc = (splitDataCache[splitNum] && splitDataCache[splitNum].archive) || {};
@@ -9713,7 +9725,7 @@ function getNextCalendarEntry(splitNum) {
         .filter(r => !r.isQualifying && r.name)
         .map(r => r.name.toLowerCase());
 
-    const rounds = Object.keys(cal).map(Number).sort((a, b) => a - b);
+    const rounds = Object.keys(cal).map(Number).filter(round => round <= calendarRoundLimit(splitNum)).sort((a, b) => a - b);
     for (const round of rounds) {
         const entry = cal[round];
         if (!entry || !entry.name) continue;
@@ -10382,7 +10394,9 @@ function renderCalendar() {
     let html = '';
     const nextInfo = getNextCalendarEntry(currentSplit);
     const nextRound = nextInfo ? nextInfo.round : null;
-    for (let round = 1; round <= 12; round++) {
+    const totalRounds = calendarRoundLimit();
+    document.getElementById('calendar-title').textContent = `KALENDARZ SEZONU — ${totalRounds} RUND`;
+    for (let round = 1; round <= totalRounds; round++) {
         const entry = calendarData[round];
         if (entry) {
             const isNext = round === nextRound;
@@ -11660,9 +11674,10 @@ const mainDecayMs = Math.round(4200 + Math.random() * 1600);
                 const snap = await fbGet(fbRef(db, 'Seasons/wspolne/kalendarz'));
                 const cal = snap.val() || {};
                 let nextRound = null;
-                for (let r = 1; r <= 12; r++) { if (!cal[r]) { nextRound = r; break; } }
+                const totalRounds = calendarRoundLimit();
+                for (let r = 1; r <= totalRounds; r++) { if (!cal[r]) { nextRound = r; break; } }
                 if (!nextRound) {
-                    ui.showToast('Kalendarz jest już pełny (12/12 rund).', 'warn');
+                    ui.showToast(`Kalendarz jest już pełny (${totalRounds}/${totalRounds} rund).`, 'warn');
                     this.close();
                     return;
                 }
@@ -11677,8 +11692,8 @@ const mainDecayMs = Math.round(4200 + Math.random() * 1600);
 
                 ui.showToast(`Runda ${nextRound}: ${c.name} dodana do kalendarza!`, 'success');
 
-                if (nextRound >= 12) {
-                    ui.showToast('Kalendarz jest kompletny — wylosowano wszystkie 12 rund!', 'success');
+                if (Array.from({ length: totalRounds }, (_, index) => cal[index + 1]).every(Boolean)) {
+                    ui.showToast(`Kalendarz jest kompletny — wylosowano wszystkie ${totalRounds} rund!`, 'success');
                     this.close();
                     return;
                 }
