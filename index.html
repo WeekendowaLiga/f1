@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="pl">
 <head>
+<link rel="preload" as="image" href="splash.webp" fetchpriority="high">
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>WEEKENDOWA LIGA F1</title>
@@ -5786,7 +5787,9 @@ body.splash-locked {height:100dvh;max-height:100dvh;}
     
     <div class="splash-media-panel" onclick="event.stopPropagation(); hideSplash();" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();hideSplash();}" role="button" tabindex="0" aria-label="Wejdź na stronę">
         <div class="splash-media-backdrop"></div>
-        <div id="splash-images-container"></div>
+        <div id="splash-images-container">
+            <div class="splash-featured-image"><img class="splash-image-main" src="splash.webp" data-source="https://drive.google.com/thumbnail?id=11gXz159VdjoK4OgZ06479BOYi-80uP8M&amp;sz=w3200" alt="Zdjęcie wyścigowe" fetchpriority="high"></div>
+        </div>
         <div id="splash-image-area" class="splash-image-area" style="display:none;"></div>
     </div>
     <div class="splash-diagonal" aria-hidden="true"></div>
@@ -7400,14 +7403,40 @@ function renderSplashImages(images) {
     if (!valid.length) { container.innerHTML = ''; return; }
     const primary = valid[0];
     const pos = { left: 'left center', center: 'center center', right: 'right center' }[primary.align] || 'center center';
-    container.innerHTML = `<div class="splash-featured-image"><img class="splash-image-main" alt="Zdjęcie wyścigowe"></div>` +
-        (valid.length > 1 ? `<div class="splash-thumb-rail">${valid.slice(1).map(() => `<img alt="Zdjęcie wyścigowe">`).join('')}</div>` : '');
-    const primaryImg = container.querySelector('.splash-featured-image .splash-image-main');
+    let primaryImg = container.querySelector('.splash-image-main');
+    if (!primaryImg) {
+        container.innerHTML = '<div class="splash-featured-image"><img class="splash-image-main" alt="Zdjęcie wyścigowe"></div>';
+        primaryImg = container.querySelector('.splash-image-main');
+    }
     primaryImg.loading = 'eager';
     primaryImg.fetchPriority = 'high';
     primaryImg.style.objectPosition = pos;
-    loadSplashImage(primaryImg, primary.url);
-    container.querySelectorAll('.splash-thumb-rail img').forEach((img, i) => { img.loading = 'lazy'; img.decoding = 'async'; loadSplashImage(img, valid[i + 1].url); });
+    if (primaryImg.dataset.source !== primary.url) {
+        primaryImg.dataset.source = primary.url;
+        if (primary.url === "https://drive.google.com/thumbnail?id=11gXz159VdjoK4OgZ06479BOYi-80uP8M&sz=w3200") {
+            primaryImg.onload = null;
+            primaryImg.onerror = null;
+            primaryImg.style.opacity = '';
+            primaryImg.src = 'splash.webp';
+        } else {
+            loadSplashImage(primaryImg, primary.url);
+        }
+    }
+
+    container.querySelector('.splash-thumb-rail')?.remove();
+    if (valid.length > 1) {
+        const rail = document.createElement('div');
+        rail.className = 'splash-thumb-rail';
+        for (const item of valid.slice(1)) {
+            const img = document.createElement('img');
+            img.alt = 'Zdjęcie wyścigowe';
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            loadSplashImage(img, item.url);
+            rail.append(img);
+        }
+        container.append(rail);
+    }
 }
 
 function renderSplashCountdown(config) {
@@ -10380,13 +10409,47 @@ function subscribeCalendar() {
     if (calendarSubscribed) return;
     calendarSubscribed = true;
     onValue(ref(db, 'Seasons/wspolne/kalendarz'), snap => {
-        calendarData = snap.val() || {};
-        window.calendarData = calendarData;
-        renderCalendar();
-        refreshGpNamesDatalist();
-        if (window.ui) { ui.refreshGpNameSuggestion(1); ui.refreshGpNameSuggestion(2); }
+        applyCalendarData(snap.val());
     });
 }
+
+function applyCalendarData(value) {
+    calendarData = value || {};
+    window.calendarData = calendarData;
+    renderCalendar();
+    refreshGpNamesDatalist();
+    if (window.ui) { ui.refreshGpNameSuggestion(1); ui.refreshGpNameSuggestion(2); }
+}
+
+window.calendarDraw = {
+    applyCalendarData,
+    async save(circuit) {
+        const totalRounds = calendarRoundLimit();
+        const calendarRef = ref(db, 'Seasons/wspolne/kalendarz');
+        const findFreeRound = calendar => {
+            for (let round = 1; round <= totalRounds; round++) {
+                if (!calendar[round]) return round;
+            }
+            return null;
+        };
+        let nextRound;
+        const { name, short, country, flagCode, img } = circuit;
+        await get(calendarRef);
+        const result = await runTransaction(calendarRef, value => {
+            const calendar = value || {};
+            nextRound = findFreeRound(calendar);
+            if (!nextRound || Object.values(calendar).some(entry => entry?.name === name)) return;
+            return { ...calendar, [nextRound]: { name, short, country, flagCode, img } };
+        }, { applyLocally: false });
+        const calendar = result.snapshot.val() || {};
+        applyCalendarData(calendar);
+        return {
+            nextRound: result.committed ? nextRound : null,
+            full: !findFreeRound(calendar),
+            totalRounds
+        };
+    }
+};
 
 function renderCalendar() {
     const grid = document.getElementById('calendar-grid');
@@ -10519,22 +10582,15 @@ onValue(ref(db, 'Website/ustawienia'), snap => {
         document.getElementById('adm-splash-content').value = c.splashContent;
         document.getElementById('splash-preview-box').innerHTML = c.splashContent;
     }
-    const splashImagesKey = JSON.stringify(c.splashImages?.length ? c.splashImages : (c.splashImage || null));
+    const splashImages = c.splashImages?.length ? c.splashImages : (c.splashImage ? [{ url: c.splashImage }] : []);
+    const splashImagesKey = JSON.stringify(splashImages);
     if (splashImagesKey !== _lastSplashImagesKey) {
         _lastSplashImagesKey = splashImagesKey;
-        if (c.splashImages && c.splashImages.length > 0) {
-            renderSplashImages(c.splashImages);
-            const list = document.getElementById('adm-splash-images-list');
-            if (list) { list.innerHTML = ''; c.splashImages.forEach(img => ui.addSplashImageRow(img)); }
-            document.getElementById('splash-image-area').style.display = 'none';
-        } else if (c.splashImage) {
-            const imgArea = document.getElementById('splash-image-area');
-            imgArea.style.display = 'block';
-            imgArea.innerHTML = `<div class="splash-featured-image"><img class="splash-image-main" alt="Splash"></div>`;
-            const mainSplashImg = imgArea.querySelector('.splash-image-main');
-            mainSplashImg.loading = 'eager';
-            mainSplashImg.fetchPriority = 'high';
-            loadSplashImage(mainSplashImg, c.splashImage);
+        renderSplashImages(splashImages);
+        const list = document.getElementById('adm-splash-images-list');
+        if (list) {
+            list.innerHTML = '';
+            splashImages.forEach(img => ui.addSplashImageRow(img));
         }
     }
     const splashEditorInput = document.getElementById('adm-splash-content');
@@ -11453,8 +11509,7 @@ _getUsedCircuits() {
 
     if (this._mode === 'calendar') {
         fbOnValue(fbRef(db, 'Seasons/wspolne/kalendarz'), snap => {
-            window.calendarData = snap.val() || {};
-            calendarData = window.calendarData;
+            window.calendarDraw.applyCalendarData(snap.val());
             finishLoading();
         }, (err) => { console.error('Błąd calendar:', err); finishLoading(); }, { onlyOnce: true });
         return;
@@ -11668,32 +11723,20 @@ const mainDecayMs = Math.round(4200 + Math.random() * 1600);
         const c = this._result;
 
         if (this._mode === 'calendar') {
+            const acceptButton = document.getElementById('cdm-btn-accept');
+            const rejectButton = document.getElementById('cdm-btn-reject');
+            if (acceptButton.disabled) return;
+            acceptButton.disabled = true;
+            rejectButton.disabled = true;
             try {
-                const { ref: fbRef, get: fbGet, set: fbSet } = window._fbFirebase;
-                const db = window._fbDb;
-                const snap = await fbGet(fbRef(db, 'Seasons/wspolne/kalendarz'));
-                const cal = snap.val() || {};
-                let nextRound = null;
-                const totalRounds = calendarRoundLimit();
-                for (let r = 1; r <= totalRounds; r++) { if (!cal[r]) { nextRound = r; break; } }
-                if (!nextRound) {
-                    ui.showToast(`Kalendarz jest już pełny (${totalRounds}/${totalRounds} rund).`, 'warn');
-                    this.close();
-                    return;
+                const { nextRound, full, totalRounds } = await window.calendarDraw.save(c);
+                if (nextRound) {
+                    ui.showToast(`Runda ${nextRound}: ${c.name} dodana do kalendarza!`, 'success');
+                } else if (!full) {
+                    ui.showToast('Ten tor został już dodany. Wylosuj kolejny.', 'warn');
                 }
-                await fbSet(fbRef(db, 'Seasons/wspolne/kalendarz/' + nextRound), {
-                    name: c.name, short: c.short, country: c.country,
-                    flagCode: c.flagCode, img: c.img,
-                });
-                cal[nextRound] = { name: c.name, short: c.short, country: c.country, flagCode: c.flagCode, img: c.img };
-                window.calendarData = cal;
-                calendarData = cal;
-                if (typeof renderCalendar === 'function') renderCalendar();
-
-                ui.showToast(`Runda ${nextRound}: ${c.name} dodana do kalendarza!`, 'success');
-
-                if (Array.from({ length: totalRounds }, (_, index) => cal[index + 1]).every(Boolean)) {
-                    ui.showToast(`Kalendarz jest kompletny — wylosowano wszystkie ${totalRounds} rund!`, 'success');
+                if (full) {
+                    ui.showToast(`Kalendarz jest pełny (${totalRounds}/${totalRounds} rund).`, nextRound ? 'success' : 'warn');
                     this.close();
                     return;
                 }
@@ -11709,6 +11752,9 @@ const mainDecayMs = Math.round(4200 + Math.random() * 1600);
             } catch(e) {
                 console.error(e);
                 ui.showToast('Błąd zapisu kalendarza: ' + e.message, 'error');
+            } finally {
+                acceptButton.disabled = false;
+                rejectButton.disabled = false;
             }
             return;
         }
